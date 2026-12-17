@@ -177,6 +177,7 @@ const (
 	InstanceStatusLoadingFailed string = "loading failed"
 	InstanceStatusRestoring     string = "restoring"
 	InstanceStatusUpdating      string = "updating"
+	InstanceStatusResizing      string = "resizing"
 	InstanceStatusOverwriting   string = "overwriting"
 )
 

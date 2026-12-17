@@ -201,3 +201,97 @@ func TestUpdateInstanceError(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateWithAwait(t *testing.T) {
+	testCases := []struct {
+		name         string
+		flags        string
+		pollStatuses []string
+	}{
+		{name: "Updating", flags: "--memory 16GB", pollStatuses: []string{"updating", "running"}},
+		{name: "Resizing", flags: "--memory 16GB", pollStatuses: []string{"resizing", "running"}},
+		{name: "RenameOnly", flags: `--name "New Name"`, pollStatuses: []string{"running"}},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			helper := testutils.NewAuraTestHelper(t)
+			defer helper.Close()
+
+			updateMock := helper.NewRequestHandlerMock("PATCH /v1/instances/2f49c2b3", http.StatusAccepted, `{
+				"data": {"id": "2f49c2b3", "status": "updating"}
+			}`)
+
+			pollBody := `{"data": {"id": "2f49c2b3", "status": "%s"}}`
+			getMock := helper.NewRequestHandlerMock("GET /v1/instances/2f49c2b3", http.StatusOK, fmt.Sprintf(pollBody, testCase.pollStatuses[0]))
+			for _, status := range testCase.pollStatuses[1:] {
+				getMock.AddResponse(http.StatusOK, fmt.Sprintf(pollBody, status))
+			}
+
+			helper.ExecuteCommand(fmt.Sprintf("instance update 2f49c2b3 %s --await", testCase.flags))
+
+			updateMock.AssertCalledTimes(1)
+			getMock.AssertCalledTimes(len(testCase.pollStatuses))
+
+			helper.AssertErr("")
+			helper.AssertOut(`
+{
+	"data": {
+		"id": "2f49c2b3",
+		"status": "updating"
+	}
+}
+Waiting for instance to be ready...
+Instance Status: running
+`)
+		})
+	}
+}
+
+func TestUpdateWithAwaitErrors(t *testing.T) {
+	updating := `{"data": {"id": "2f49c2b3", "status": "updating"}}`
+	failure := `{"errors": [{"message": "Something went wrong", "reason": "internal"}]}`
+
+	testCases := []struct {
+		name          string
+		updateStatus  int
+		updateBody    string
+		expectedGets  int
+		expectedError string
+	}{
+		{
+			name:          "UpdateRejected",
+			updateStatus:  http.StatusConflict,
+			updateBody:    failure,
+			expectedGets:  0,
+			expectedError: "Error: [Something went wrong]",
+		},
+		{
+			name:          "NeverFinishes",
+			updateStatus:  http.StatusAccepted,
+			updateBody:    updating,
+			expectedGets:  5,
+			expectedError: "Error: hit max retries [5] polling",
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			helper := testutils.NewAuraTestHelper(t)
+			defer helper.Close()
+
+			updateMock := helper.NewRequestHandlerMock("PATCH /v1/instances/2f49c2b3", testCase.updateStatus, testCase.updateBody)
+
+			getMock := helper.NewRequestHandlerMock("GET /v1/instances/2f49c2b3", http.StatusOK, updating)
+			for i := 1; i < testCase.expectedGets; i++ {
+				getMock.AddResponse(http.StatusOK, updating)
+			}
+
+			helper.ExecuteCommand("instance update 2f49c2b3 --memory 16GB --await")
+
+			updateMock.AssertCalledTimes(1)
+			getMock.AssertCalledTimes(testCase.expectedGets)
+			helper.AssertErr(testCase.expectedError)
+		})
+	}
+}

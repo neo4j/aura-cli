@@ -102,3 +102,98 @@ func TestPauseInstanceError(t *testing.T) {
 		})
 	}
 }
+
+func TestPauseInstanceWithAwait(t *testing.T) {
+	helper := testutils.NewAuraTestHelper(t)
+	defer helper.Close()
+
+	pauseMock := helper.NewRequestHandlerMock("POST /v1/instances/2f49c2b3/pause", http.StatusAccepted, `{
+		"data": {"id": "2f49c2b3", "status": "pausing"}
+	}`)
+
+	getMock := helper.NewRequestHandlerMock("GET /v1/instances/2f49c2b3", http.StatusOK, `{
+		"data": {"id": "2f49c2b3", "status": "pausing"}
+	}`).AddResponse(http.StatusOK, `{
+		"data": {"id": "2f49c2b3", "status": "paused"}
+	}`)
+
+	helper.ExecuteCommand("instance pause 2f49c2b3 --await")
+
+	pauseMock.AssertCalledTimes(1)
+	getMock.AssertCalledTimes(2)
+
+	helper.AssertErr("")
+	helper.AssertOut(`
+{
+	"data": {
+		"id": "2f49c2b3",
+		"status": "pausing"
+	}
+}
+Waiting for instance to be paused...
+Instance Status: paused
+`)
+}
+
+func TestPauseInstanceWithAwaitErrors(t *testing.T) {
+	pausing := `{"data": {"id": "2f49c2b3", "status": "pausing"}}`
+	failure := `{"errors": [{"message": "Something went wrong", "reason": "internal"}]}`
+
+	testCases := []struct {
+		name          string
+		pauseStatus   int
+		pauseBody     string
+		getStatus     int
+		getBody       string
+		expectedGets  int
+		expectedError string
+	}{
+		{
+			name:          "PauseRejected",
+			pauseStatus:   http.StatusConflict,
+			pauseBody:     failure,
+			getStatus:     http.StatusOK,
+			getBody:       pausing,
+			expectedGets:  0,
+			expectedError: "Error: [Something went wrong]",
+		},
+		{
+			name:          "NeverFinishes",
+			pauseStatus:   http.StatusAccepted,
+			pauseBody:     pausing,
+			getStatus:     http.StatusOK,
+			getBody:       pausing,
+			expectedGets:  5,
+			expectedError: "Error: hit max retries [5] polling",
+		},
+		{
+			name:          "PollFails",
+			pauseStatus:   http.StatusAccepted,
+			pauseBody:     pausing,
+			getStatus:     http.StatusInternalServerError,
+			getBody:       failure,
+			expectedGets:  1,
+			expectedError: "Error: error polling: [Something went wrong]",
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			helper := testutils.NewAuraTestHelper(t)
+			defer helper.Close()
+
+			pauseMock := helper.NewRequestHandlerMock("POST /v1/instances/2f49c2b3/pause", testCase.pauseStatus, testCase.pauseBody)
+
+			getMock := helper.NewRequestHandlerMock("GET /v1/instances/2f49c2b3", testCase.getStatus, testCase.getBody)
+			for i := 1; i < testCase.expectedGets; i++ {
+				getMock.AddResponse(testCase.getStatus, testCase.getBody)
+			}
+
+			helper.ExecuteCommand("instance pause 2f49c2b3 --await")
+
+			pauseMock.AssertCalledTimes(1)
+			getMock.AssertCalledTimes(testCase.expectedGets)
+			helper.AssertErr(testCase.expectedError)
+		})
+	}
+}
