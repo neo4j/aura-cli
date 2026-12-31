@@ -1,0 +1,3 @@
+kind: Minor
+body: Add --detail and --short flags to instance list
+time: 2026-12-31T12:00:00.000000000+05:30
