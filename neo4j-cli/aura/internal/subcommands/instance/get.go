@@ -49,15 +49,23 @@ func NewGetCmd(cfg *clicfg.Config) *cobra.Command {
 func getFields(resBody []byte) ([]string, error) {
 	responseBody := api.ParseBody(resBody)
 
-	fields := []string{"id", "name", "tenant_id", "status", "connection_url", "cloud_provider", "region", "type", "memory", "storage", "customer_managed_key_id"}
 	instance, err := responseBody.GetSingleOrError()
 	if err != nil {
 		return nil, err
 	}
-	if HasMetricsIntegrationEndpointUrl(instance) {
-		fields = append(fields, "metrics_integration_url")
+	return detailFields([]map[string]any{instance}), nil
+}
+
+// detailFields returns the table columns used to show full instance details.
+// The metrics integration URL column is only added if at least one instance has one.
+func detailFields(instances []map[string]any) []string {
+	fields := []string{"id", "name", "tenant_id", "status", "connection_url", "cloud_provider", "region", "type", "memory", "storage", "customer_managed_key_id"}
+	for _, instance := range instances {
+		if HasMetricsIntegrationEndpointUrl(instance) {
+			return append(fields, "metrics_integration_url")
+		}
 	}
-	return fields, nil
+	return fields
 }
 
 func HasMetricsIntegrationEndpointUrl(instance map[string]any) bool {
